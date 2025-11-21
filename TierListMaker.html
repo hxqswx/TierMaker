@@ -1,0 +1,643 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tier List Maker</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Use Inter font -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6; /* Light gray background */
+        }
+        .tier-label {
+            width: 100px; /* Fixed width for labels */
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 1.25rem;
+            color: white;
+            border-top-left-radius: 0.5rem;
+            border-bottom-left-radius: 0.5rem;
+            box-shadow: 2px 0 5px rgba(0, 0, 0, 0.2);
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.4);
+        }
+        .tier-row {
+            min-height: 100px;
+            margin-bottom: 12px;
+            border-radius: 0.5rem;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            background-color: white;
+        }
+        .item {
+            cursor: grab;
+            transition: transform 0.15s, box-shadow 0.15s;
+        }
+        .item:active {
+            cursor: grabbing;
+            transform: scale(1.05);
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.3);
+        }
+        .drag-over {
+            border: 3px dashed #10b981; /* Emerald green for drag feedback */
+            background-color: #ecfdf5;
+        }
+        /* Custom styling for image items */
+        .item-image-content {
+            width: 80px;
+            height: 80px;
+            object-fit: cover;
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <header class="mb-8">
+        <h1 class="text-4xl font-extrabold text-gray-900 mb-2 text-center">🏆 The Ultimate Tier List Maker (Local/URL Hybrid)</h1>
+        <p id="auth-status" class="text-center text-sm text-gray-600 mb-4"></p>
+        
+        <div class="flex flex-col md:flex-row gap-4 items-center justify-center">
+            
+            <!-- Input Group 1: URL/Text -->
+            <div class="flex items-center space-x-2 bg-white p-3 rounded-xl shadow-lg w-full md:w-auto relative">
+                <input type="text" id="newItemInput" placeholder="Paste external image URL (e.g., https://...)"
+                       class="flex-grow p-2 border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 transition duration-150">
+                <button id="addItemBtn" class="bg-emerald-500 hover:bg-emerald-600 text-white font-semibold py-2 px-4 rounded-xl shadow-md transition duration-200">
+                    Add Item
+                </button>
+            </div>
+            
+            <!-- Input Group 2: Local Upload (New) -->
+            <div class="flex items-center space-x-2 bg-white p-3 rounded-xl shadow-lg w-full md:w-auto relative">
+                <!-- Hidden file input -->
+                <input type="file" id="imageFileInput" accept="image/*" class="hidden">
+                <button id="uploadImageBtn" class="bg-indigo-500 hover:bg-indigo-600 text-white font-semibold py-2 px-4 rounded-xl shadow-md transition duration-200 w-full">
+                    Upload Local Image (Base64)
+                </button>
+            </div>
+            
+        </div>
+        
+        <!-- Action Buttons -->
+        <div class="flex gap-4 items-center justify-center mt-4">
+            <button id="saveListBtn" class="bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-xl shadow-md transition duration-200 w-full md:w-auto">
+                Save List
+            </button>
+            <button id="resetListBtn" class="bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-xl shadow-md transition duration-200 w-full md:w-auto">
+                Reset List
+            </button>
+        </div>
+
+        <p id="message-box" class="text-center mt-3 text-sm font-medium h-4"></p>
+        <p class="text-center text-xs text-red-600 mt-2 font-bold">
+            *** IMPORTANT: Local uploads use Base64 and are limited by Firestore's 1MB document size. Use external URLs for large images! ***
+        </p>
+    </header>
+
+    <main class="max-w-4xl mx-auto">
+        <div id="tier-list-container" class="space-y-3">
+            <!-- Tier Rows will be dynamically injected here -->
+        </div>
+
+        <!-- Item Pool (Unranked) Container -->
+        <div class="mt-8 bg-white p-4 rounded-xl shadow-lg border-t-4 border-gray-400">
+            <h2 class="text-2xl font-bold mb-3 text-gray-700">Item Pool (Unranked)</h2>
+            <div id="ItemPool" class="min-h-12 flex flex-wrap gap-3 p-3 bg-gray-50 rounded-lg drag-over-target">
+                <!-- Unranked items will be rendered here -->
+            </div>
+        </div>
+    </main>
+
+    <!-- Firebase Imports (only for Firestore) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // setLogLevel('Debug'); // Uncomment for debugging
+
+        // --- GLOBAL SETUP ---
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-tier-list-app-id';
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        let app;
+        let db;
+        let auth;
+        let userId = 'loading';
+        let isAuthReady = false;
+
+        const TIERS = ['S', 'A', 'B', 'C', 'D', 'F'];
+        const TIER_COLORS = {
+            'S': 'bg-red-600',
+            'A': 'bg-orange-500',
+            'B': 'bg-yellow-500',
+            'C': 'bg-green-500',
+            'D': 'bg-blue-500',
+            'F': 'bg-gray-500',
+            'ItemPool': 'bg-gray-400'
+        };
+
+        let tierListState = {
+            S: [], A: [], B: [], C: [], D: [], F: [], ItemPool: []
+        };
+        
+        let resetConfirmationTimeout = null;
+
+        // --- DOM Elements ---
+        const tierListContainer = document.getElementById('tier-list-container');
+        const itemPoolContainer = document.getElementById('ItemPool');
+        const newItemInput = document.getElementById('newItemInput');
+        const addItemBtn = document.getElementById('addItemBtn');
+        const saveListBtn = document.getElementById('saveListBtn');
+        const resetListBtn = document.getElementById('resetListBtn');
+        const authStatusElement = document.getElementById('auth-status');
+        const messageBox = document.getElementById('message-box');
+        
+        // New elements for local upload
+        const imageFileInput = document.getElementById('imageFileInput');
+        const uploadImageBtn = document.getElementById('uploadImageBtn');
+
+        // --- UTILITY FUNCTIONS ---
+
+        function showMessage(msg, isError = false) {
+            messageBox.textContent = msg;
+            messageBox.className = `text-center mt-3 text-sm font-medium h-4 ${isError ? 'text-red-600' : 'text-emerald-600'}`;
+            setTimeout(() => {
+                messageBox.textContent = '';
+                messageBox.className = 'text-center mt-3 text-sm font-medium h-4';
+            }, 3000);
+        }
+
+        // --- FIREBASE INITIALIZATION & AUTHENTICATION (Firestore Only) ---
+
+        async function initFirebase() {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app); 
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        authStatusElement.innerHTML = `Signed in as <span class="font-mono text-xs bg-gray-200 p-1 rounded">User ID: ${userId}</span>. List is public and shared.`;
+                        isAuthReady = true;
+                        setupTierListListener();
+                    } else {
+                        userId = 'unauthenticated'; 
+                        authStatusElement.textContent = 'Warning: Not authenticated. Data might not save correctly.';
+                        isAuthReady = true; 
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase initialization or sign-in error:", error);
+                showMessage(`Initialization failed. Check console.`, true);
+            }
+        }
+
+        // --- FIRESTORE DATA HANDLING ---
+
+        const TIER_LIST_DOC_ID = 'shared_tier_list_main';
+        const PUBLIC_PATH = `artifacts/${appId}/public/data/tierlists`;
+
+        /**
+         * Saves the current tierListState to Firestore.
+         */
+        async function saveTierList() {
+            if (!isAuthReady || !db) {
+                showMessage("Authentication not ready. Cannot save.", true);
+                return;
+            }
+
+            try {
+                const docRef = doc(db, PUBLIC_PATH, TIER_LIST_DOC_ID);
+                await setDoc(docRef, {
+                    ...tierListState,
+                    lastUpdated: new Date().toISOString(),
+                    owner: userId 
+                });
+                showMessage("Tier List saved successfully!");
+            } catch (error) {
+                console.error("Error saving document: ", error);
+                // Check if the error is likely due to the size limit
+                if (error.code === 'resource-exhausted') {
+                    showMessage("Error saving list: Document size limit (1MB) exceeded. Remove some uploaded images.", true);
+                } else {
+                    showMessage("Error saving list.", true);
+                }
+            }
+        }
+
+        /**
+         * Sets up a real-time listener for the tier list data.
+         */
+        function setupTierListListener() {
+            if (!isAuthReady || !db) return;
+
+            const docRef = doc(db, PUBLIC_PATH, TIER_LIST_DOC_ID);
+
+            onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    const newState = { ItemPool: [], ...TIERS.reduce((acc, tier) => ({ ...acc, [tier]: [] }), {}) };
+                    // Ensure that all tiers are arrays (Firestore can sometimes lose empty arrays)
+                    Object.keys(newState).forEach(key => {
+                        if (data[key] && Array.isArray(data[key])) {
+                            newState[key] = data[key];
+                        }
+                    });
+                    tierListState = newState;
+                    renderTierList();
+                    showMessage("List updated in real-time.");
+                } else {
+                    console.log("No tier list found. Initializing...");
+                    saveTierList();
+                }
+            }, (error) => {
+                console.error("Firestore listen error:", error);
+                showMessage(`Real-time update failed: ${error.code}`, true);
+            });
+        }
+
+
+        // --- RENDERING & UI LOGIC ---
+
+        /**
+         * Creates an item DOM element.
+         * @param {object} item - { id, content, imageUrl?, base64Data? }
+         * @returns {HTMLElement}
+         */
+        function createItemElement(item) {
+            const itemEl = document.createElement('div');
+            // Determine if it's an image item (URL or Base64)
+            const isImageItem = !!item.imageUrl || !!item.base64Data;
+            
+            // Set base class and specific class based on type
+            let baseClass = `item bg-white rounded-lg shadow-md hover:shadow-xl text-sm font-semibold text-gray-800 transition duration-150 transform hover:-translate-y-0.5`;
+            
+            if (isImageItem) {
+                // Image item: Tighter padding and no text label
+                itemEl.className = `${baseClass} w-auto p-1`; 
+                
+                let imgSrc;
+                let altText;
+
+                if (item.base64Data) {
+                    // --- Local Base64 Image ---
+                    imgSrc = item.base64Data;
+                    altText = item.content || 'Local Image';
+                } else if (item.imageUrl) {
+                    // --- External URL Image ---
+                    imgSrc = item.imageUrl;
+                    altText = item.content || 'External Image';
+                }
+                
+                itemEl.innerHTML = `
+                    <div class="flex items-center justify-center">
+                        <img src="${imgSrc}" class="item-image-content rounded-lg border-2 border-indigo-300" 
+                             alt="${altText}" 
+                             onerror="this.onerror=null;this.src='https://placehold.co/80x80/ef4444/ffffff?text=X_Error'">
+                    </div>
+                `;
+            } else {
+                // Text item: Standard padding and text label
+                itemEl.className = `${baseClass} p-2`; 
+                
+                // --- Text Item Rendering ---
+                const itemImage = `https://placehold.co/40x40/4f46e5/ffffff?text=${item.content.charAt(0)}`;
+
+                itemEl.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <img src="${itemImage}" class="rounded-full w-8 h-8 object-cover border-2 border-indigo-300" alt="${item.content.substring(0, 1)}">
+                        <span class="truncate">${item.content}</span>
+                    </div>
+                `;
+            }
+
+            itemEl.setAttribute('draggable', 'true');
+            itemEl.dataset.itemId = item.id;
+
+            itemEl.addEventListener('dragstart', handleDragStart);
+            itemEl.addEventListener('dblclick', handleDeleteItem);
+
+            return itemEl;
+        }
+
+        /**
+         * Renders the full tier list structure and content based on tierListState.
+         */
+        function renderTierList() {
+            tierListContainer.innerHTML = '';
+
+            TIERS.forEach(tier => {
+                const tierRow = document.createElement('div');
+                tierRow.className = 'tier-row flex flex-col md:flex-row';
+                tierRow.id = `tier-${tier}`; 
+
+                const tierLabel = document.createElement('div');
+                tierLabel.className = `tier-label ${TIER_COLORS[tier]} p-3 text-2xl`;
+                tierLabel.textContent = tier;
+                tierRow.appendChild(tierLabel);
+
+                const tierContent = document.createElement('div');
+                tierContent.className = 'flex-grow flex flex-wrap gap-3 p-3 drag-over-target';
+                tierContent.dataset.tierId = tier;
+
+                (tierListState[tier] || []).forEach(item => {
+                    tierContent.appendChild(createItemElement(item));
+                });
+
+                tierRow.appendChild(tierContent);
+                tierListContainer.appendChild(tierRow);
+
+                tierContent.addEventListener('dragover', handleDragOver);
+                tierContent.addEventListener('dragleave', handleDragLeave);
+                tierContent.addEventListener('drop', handleDrop);
+            });
+
+            itemPoolContainer.innerHTML = '';
+            (tierListState.ItemPool || []).forEach(item => {
+                itemPoolContainer.appendChild(createItemElement(item));
+            });
+
+            if (!itemPoolContainer.hasAttribute('data-listeners-added')) {
+                itemPoolContainer.addEventListener('dragover', handleDragOver);
+                itemPoolContainer.addEventListener('dragleave', handleDragLeave);
+                itemPoolContainer.addEventListener('drop', handleDrop);
+                itemPoolContainer.setAttribute('data-listeners-added', 'true');
+            }
+        }
+
+
+        // --- DRAG AND DROP HANDLERS (Unchanged) ---
+        let draggedItemId = null;
+        let draggedSourceTierId = null;
+
+        function handleDragStart(e) {
+            const itemEl = e.target.closest('.item');
+            draggedItemId = itemEl.dataset.itemId;
+            draggedSourceTierId = itemEl.closest('.drag-over-target').dataset.tierId || 'ItemPool';
+
+            e.dataTransfer.setData('text/plain', draggedItemId);
+            e.dataTransfer.effectAllowed = 'move';
+
+            itemEl.classList.add('opacity-50');
+        }
+
+        function handleDragOver(e) {
+            e.preventDefault(); 
+            e.dataTransfer.dropEffect = 'move';
+            e.currentTarget.classList.add('drag-over');
+        }
+
+        function handleDragLeave(e) {
+            e.currentTarget.classList.remove('drag-over');
+        }
+
+        function handleDrop(e) {
+            e.preventDefault();
+            e.currentTarget.classList.remove('drag-over');
+
+            const targetTierContainer = e.currentTarget;
+            const targetTierId = targetTierContainer.dataset.tierId || 'ItemPool';
+
+            if (!draggedItemId || draggedSourceTierId === targetTierId) {
+                const draggedElement = document.querySelector(`[data-item-id="${draggedItemId}"]`);
+                if (draggedElement) draggedElement.classList.remove('opacity-50');
+                return;
+            }
+
+            let itemToMove;
+            const sourceIndex = tierListState[draggedSourceTierId].findIndex(item => item.id === draggedItemId);
+
+            if (sourceIndex > -1) {
+                itemToMove = tierListState[draggedSourceTierId].splice(sourceIndex, 1)[0];
+                tierListState[targetTierId].push(itemToMove);
+
+                saveTierList();
+
+            } else {
+                console.warn(`Item with ID ${draggedItemId} not found in ${draggedSourceTierId}. State mismatch.`);
+            }
+
+            const draggedElement = document.querySelector(`[data-item-id="${draggedItemId}"]`);
+            if (draggedElement) draggedElement.classList.remove('opacity-50');
+            draggedItemId = null;
+            draggedSourceTierId = null;
+        }
+
+
+        // --- EVENT LISTENERS / BUTTON LOGIC ---
+
+        /**
+         * Adds a new item (must be a URL) to the Item Pool.
+         */
+        function handleAddItem() {
+            clearResetConfirmation(); 
+            
+            const content = newItemInput.value.trim();
+            if (!content) {
+                 showMessage("Please enter an external image URL.", true);
+                 return;
+            }
+            
+            // Simple URL validation (only proceed if it looks like a URL)
+            const isUrl = content.match(/^https?:\/\/[^\s$.?#].[^\s]*$/i);
+            
+            if (!isUrl) {
+                showMessage("Input must be a valid external image URL.", true);
+                return;
+            }
+
+            // --- Linked Image Logic ---
+            let itemLabel = 'Image Link';
+            try {
+                // Attempt to parse the URL for a cleaner display label
+                const url = new URL(content);
+                const pathParts = url.pathname.split('/');
+                let filename = pathParts[pathParts.length - 1];
+
+                if (filename.includes('?')) filename = filename.substring(0, filename.indexOf('?'));
+                if (filename.includes('#')) filename = filename.substring(0, filename.indexOf('#'));
+                
+                if (filename && filename.length > 5 && filename !== '/') { 
+                    itemLabel = decodeURIComponent(filename);
+                } else {
+                    itemLabel = url.hostname;
+                }
+            } catch (e) {
+                // Fallback for tricky URLs
+                itemLabel = content.substring(0, 30) + '...'; 
+            }
+            
+            const newItem = {
+                id: crypto.randomUUID(),
+                content: itemLabel, 
+                imageUrl: content, // The external URL
+                base64Data: null // Explicitly null for URL items
+            };
+            
+            showMessage(`Linked image added: ${itemLabel}`);
+
+            tierListState.ItemPool.push(newItem);
+            newItemInput.value = '';
+            saveTierList();
+            newItemInput.focus();
+        }
+        
+        /**
+         * Converts a file to a Base64 string and adds it to the list state.
+         */
+        function handleFileSelection(e) {
+            clearResetConfirmation();
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Simple size check (1MB limit recommended)
+            if (file.size > 500 * 1024) { // 500KB limit for Base64 safety
+                 showMessage("File is too large! Please use external hosting for images over 500KB.", true);
+                 imageFileInput.value = ''; // Clear the input
+                 return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const base64String = event.target.result;
+                
+                const newItem = {
+                    id: crypto.randomUUID(),
+                    content: file.name,
+                    base64Data: base64String, // Store the Base64 data
+                    imageUrl: null // Explicitly null for local items
+                };
+                
+                tierListState.ItemPool.push(newItem);
+                saveTierList();
+                imageFileInput.value = ''; // Clear the input
+                showMessage(`Local image uploaded: ${file.name}`);
+            };
+            
+            reader.onerror = (error) => {
+                console.error("FileReader error:", error);
+                showMessage("Error reading file.", true);
+            };
+
+            reader.readAsDataURL(file);
+        }
+
+        /**
+         * Saves the current list state immediately.
+         */
+        function handleSaveListClick() {
+            clearResetConfirmation(); 
+            saveTierList();
+        }
+
+        /**
+         * Handles item deletion on double click.
+         */
+        async function handleDeleteItem(e) {
+            clearResetConfirmation(); 
+            
+            const itemEl = e.target.closest('.item');
+            if (!itemEl) return;
+
+            const itemId = itemEl.dataset.itemId;
+
+            let itemToDelete = null;
+            let tierFound = null;
+            const allTiers = [...TIERS, 'ItemPool']; 
+            
+            for (const tierId of allTiers) {
+                const index = tierListState[tierId].findIndex(item => item.id === itemId);
+                if (index > -1) {
+                    itemToDelete = tierListState[tierId].splice(index, 1)[0];
+                    tierFound = tierId;
+                    break;
+                }
+            }
+
+            if (tierFound && itemToDelete) {
+                if (itemToDelete.base64Data) {
+                    showMessage(`Deleted local image item: "${itemToDelete.content.trim()}"`);
+                }
+                else if (itemToDelete.imageUrl) {
+                     showMessage(`Deleted linked image item: "${itemToDelete.content.trim()}"`);
+                } 
+                else {
+                    showMessage(`Deleted text item: "${itemToDelete.content.trim()}"`);
+                }
+                
+                saveTierList(); 
+            } else {
+                showMessage("Could not find item to delete.", true);
+            }
+        }
+        
+        /**
+         * Implements a two-click confirmation for list reset.
+         */
+        function handleResetList() {
+            if (resetListBtn.classList.contains('confirming-reset')) {
+                // Second click: Execute Reset
+                tierListState = { ItemPool: [], ...TIERS.reduce((acc, tier) => ({ ...acc, [tier]: [] }), {}) };
+
+                saveTierList();
+                showMessage("Tier List has been completely reset!");
+                clearResetConfirmation();
+            } else {
+                // First click: Prompt for confirmation
+                resetListBtn.textContent = 'CONFIRM RESET? (3s)';
+                resetListBtn.classList.add('confirming-reset', 'bg-red-700', 'animate-pulse');
+                resetListBtn.classList.remove('bg-red-500', 'hover:bg-red-600');
+                
+                resetConfirmationTimeout = setTimeout(() => {
+                    clearResetConfirmation();
+                    showMessage("Reset confirmation expired.", true);
+                }, 3000); 
+            }
+        }
+        
+        /**
+         * Reverts the Reset button to its normal state.
+         */
+        function clearResetConfirmation() {
+            clearTimeout(resetConfirmationTimeout);
+            resetListBtn.textContent = 'Reset List';
+            resetListBtn.classList.remove('confirming-reset', 'bg-red-700', 'animate-pulse');
+            resetListBtn.classList.add('bg-red-500', 'hover:bg-red-600');
+        }
+        
+        // --- START APPLICATION ---
+        window.onload = initFirebase;
+
+        // Event listeners
+        addItemBtn.addEventListener('click', handleAddItem);
+        newItemInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                handleAddItem();
+            }
+        });
+        saveListBtn.addEventListener('click', handleSaveListClick);
+        resetListBtn.addEventListener('click', handleResetList);
+        
+        // Local Upload Event Listeners
+        uploadImageBtn.addEventListener('click', () => imageFileInput.click());
+        imageFileInput.addEventListener('change', handleFileSelection);
+
+    </script>
+</body>
+</html>
